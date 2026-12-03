@@ -126,6 +126,19 @@ a{color:var(--sea)}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px}
 
 .section{margin-top:14px}
+/* Dataområder (hvor Aspecto har data) */
+.dostatus{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:2px 7px;border-radius:4px;background:var(--sea-soft);color:var(--sea)}
+.dostatus.pagar{background:#fff1d6;color:#7a4b00}
+.dostatus.planlagt{background:#ece9f7;color:#43357a}
+.dosec .legend{padding:6px 0 0}
+.dolist{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.doitem{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;text-align:left;background:var(--bg);border:1px solid var(--line);border-radius:var(--radius);padding:8px 10px;font:inherit;color:inherit;cursor:pointer}
+.doitem small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.doitem .acts{display:flex;gap:2px;flex:none}
+.doitem.off{opacity:.6}
+.doreq{border:1px solid var(--line);border-radius:var(--radius);padding:8px 10px;margin-top:6px;font-size:13px}
+.doreq.done{opacity:.55}
+.doreq small{color:var(--muted)}
 .section h3{font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 8px}
 .field{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
 .field label{font-size:12px;color:var(--muted)}
@@ -409,7 +422,18 @@ class DemoStore {
   async removeFiles(){}
   async logAccess(){}
   async mapBbox(mapId){ const ls=await this.listLayers(mapId); let b=null; for(const l of ls){ if(l.kind!=='vector') continue; const fc=await this.layerGeojson(l.id); b=bboxOf(fc,b);} return b; }
+  // Dataområder (i demo: sirkel uten klipping mot land)
+  _do(){ return this.d.dataomrader ||= [
+    {id:uuid(), navn:'Vestfjorden sør (demo)', beskrivelse:'Multistråle og sonarmosaikk fra 2025.', datatyper:['Multistråle','Sonarmosaikk'], lng:13.9, lat:67.6, radius_km:8, publisert:true, status:'tilgjengelig', aar:2025},
+    {id:uuid(), navn:'Helgeland ytre (demo)', beskrivelse:'', datatyper:['Strømmålinger','CTD'], lng:12.2, lat:66.2, radius_km:5, publisert:true, status:'planlagt', aar:2027}]; }
+  async doGeojson(){ return {type:'FeatureCollection', features:this._do().filter(o=>this.user?.staff||o.publisert).map(o=>({type:'Feature', id:o.id, geometry:demoCircle(o.lng,o.lat,o.radius_km), properties:{...o, areal_km2:Math.round(Math.PI*o.radius_km**2*10)/10}}))}; }
+  async doSave(p){ const d=this._do(); let o=p.p_id&&d.find(x=>x.id===p.p_id); if(!o){ o={id:uuid()}; d.push(o); } Object.assign(o,{navn:p.p_navn, beskrivelse:p.p_beskrivelse, datatyper:p.p_datatyper, lng:p.p_lng, lat:p.p_lat, radius_km:p.p_radius_km, publisert:p.p_publisert, status:p.p_status, aar:p.p_aar}); return o.id; }
+  async doDelete(id){ this.d.dataomrader=this._do().filter(x=>x.id!==id); }
+  async doRequest(p){ (this.d.foresporsler ||= []).unshift({id:Date.now(), created_at:new Date().toISOString(), navn:p.p_navn, epost:p.p_epost, firma:p.p_firma, melding:p.p_melding, type:p.p_type, omrade_navn:this._do().find(x=>x.id===p.p_omrade)?.navn||null, behandlet:false}); return true; }
+  async doRequests(){ return this.d.foresporsler||[]; }
+  async doSetHandled(id,v){ const r=(this.d.foresporsler||[]).find(x=>x.id===id); if(r) r.behandlet=v; }
 }
+function demoCircle(lng, lat, r){ const ring=[]; for(let i=0;i<=48;i++){ const a=i/48*2*Math.PI; ring.push([lng+Math.cos(a)*r/(111.32*Math.cos(lat*Math.PI/180)), lat+Math.sin(a)*r/111.32]); } return {type:'Polygon', coordinates:[ring]}; }
 
 // ---- Datalager: Supabase -------------------------------------------------
 class SupabaseStore {
@@ -447,6 +471,13 @@ class SupabaseStore {
   async removeFiles(paths){ await this.sb.storage.from('kart-filer').remove(paths.filter(Boolean)); }
   async cogUrl(layerId){ const {data,error}=await this.sb.functions.invoke('azure-cog',{body:{layer_id:layerId}}); if(error) throw error; if(data?.error) throw new Error(data.error); return data.url; }
   async logAccess(mapId, action){ return this._q(this.sb.rpc('kart_log',{p_map:mapId, p_action:action})); }
+  // Dataområder: lesing er åpen for publiserte rader (RLS), skriving krever @aspecto.no (RLS via kart_is_staff)
+  async doGeojson(){ return this._q(this.sb.rpc('kart_dataomrader_geojson')); }
+  async doSave(p){ return this._q(this.sb.rpc('kart_dataomrade_lagre', p)); }
+  async doDelete(id){ return this._q(this.sb.from('kart_dataomrader').delete().eq('id',id)); }
+  async doRequest(p){ return this._q(this.sb.rpc('kart_dataforesporsel', p)); }
+  async doRequests(){ return this._q(this.sb.from('kart_dataforesporsler').select('*').order('created_at',{ascending:false}).limit(200)); }
+  async doSetHandled(id,v){ return this._q(this.sb.from('kart_dataforesporsler').update({behandlet:v}).eq('id',id)); }
 }
 
 // ---- Tilganger: hvem ser hva -------------------------------------------------
@@ -835,7 +866,7 @@ function setMode(m){
   document.querySelectorAll('#drawTools button').forEach(b=>b.classList.toggle('active', b.dataset.mode===m));
   $('#toolbar').parentElement.classList.toggle('mode-draw', !!m);
   const h=$('#modehint');
-  const txt={point:'Klikk i kartet for å plassere punkt', line:'Klikk for å legge til punkter – dobbeltklikk for å fullføre', polygon:'Klikk for å legge til hjørner – dobbeltklikk for å fullføre', measure:'Klikk for å måle – dobbeltklikk for å avslutte', comment:'Klikk der kommentaren gjelder'}[m];
+  const txt={point:'Klikk i kartet for å plassere punkt', line:'Klikk for å legge til punkter – dobbeltklikk for å fullføre', polygon:'Klikk for å legge til hjørner – dobbeltklikk for å fullføre', measure:'Klikk for å måle – dobbeltklikk for å avslutte', comment:'Klikk der kommentaren gjelder', doPick:'Klikk i kartet der midten av dataområdet skal ligge'}[m];
   if(txt){ h.hidden=false; h.innerHTML=`<span>${txt}</span><button id="cancelDraft">Avbryt</button>`; $('#cancelDraft').onclick=()=>setMode(null); }
   else h.hidden=true;
   if(m==='point'||m==='line'||m==='polygon'||m==='measure'){
@@ -854,9 +885,11 @@ async function onMapClick(e){
   if(drawInteraction) return;
   const ll = toLonLat(e.coordinate, VIEW_CRS).map(v=>+v.toFixed(6));
   if(S.mode==='comment'){ openCommentForm(ll, e.coordinate); return; }
+  if(S.mode==='doPick'){ setMode(null); doEditDialog({lng:ll[0], lat:ll[1]}); return; }
   let hit=null; map.forEachFeatureAtPixel(e.pixel, (f,layer)=>{ if(layer===draftLayer) return; hit={f,layer}; return true; }, {hitTolerance:4});
   if(!hit){ closePopup(); return; }
   if(hit.layer===commentLayer){ showComment(hit.f.get('id')); return; }
+  if(DO.layer && hit.layer===DO.layer){ doPopup(hit.f.getId(), e.coordinate); return; }
   showFeature(hit.f, e.coordinate);
 }
 async function saveDrawn(geometry){
@@ -919,15 +952,19 @@ $('#panelToggle').onclick=()=>$('#panel').classList.toggle('open');
 
 async function renderMapsList(){
   $('#tabs').hidden=true; $('#panelTitle').textContent='Kart'; $('#mapTitle').value=''; $('#mapTitle').readOnly=true;
-  $('#panelActions').innerHTML = (S.user&&S.user.staff)?'<button class="btn small" id="accOverview" title="Hvem ser hvilke kart">Tilganger</button> <button class="btn primary small" id="newMap">+ Nytt kart</button>':'';
+  await doShow();
+  if(DO.admin && S.user && S.user.staff) return doAdminRender();
+  $('#panelActions').innerHTML = (S.user&&S.user.staff)?'<button class="btn small" id="doAdmin" title="Hvor Aspecto har data – vises på startsiden for alle">Dataområder</button> <button class="btn small" id="accOverview" title="Hvem ser hvilke kart">Tilganger</button> <button class="btn primary small" id="newMap">+ Nytt kart</button>':'';
   const ao=$('#accOverview'); if(ao) ao.onclick=()=>openAccessOverview();
+  const da=$('#doAdmin'); if(da) da.onclick=()=>{ DO.admin=true; doAdminRender(); };
   const body=$('#panelBody');
-  if(!S.user && !DEMO){ body.innerHTML='<div class="welcome"><img src="logo-navy.png" alt="Aspecto"><h3>AGIS – AspectoGIS</h3><p>Kartportal for surveydata, lokaliteter og miljøundersøkelser.</p></div><div class="notice">Logg inn med Microsoft-kontoen din for å se kartene dine. Kunder bruker samme innlogging (gjestekonto i Aspecto).</div>'; return; }
+  if(!S.user){ body.innerHTML='<div class="welcome"><img src="logo-navy.png" alt="Aspecto"><h3>AGIS – AspectoGIS</h3><p>Kartportal for surveydata, lokaliteter og miljøundersøkelser.</p></div><div class="notice">Logg inn med Microsoft-kontoen din for å se kartene dine. Kunder bruker samme innlogging (gjestekonto i Aspecto).</div>' + doPublicSection(); doBindList(body); return; }
   let maps=[]; try{ maps=await store.listMaps(); }catch(e){ body.innerHTML=`<div class="notice">Kunne ikke hente kart: ${esc(e.message)}</div>`; return; }
   const accByMap={}; if(S.user&&S.user.staff){ try{ (await store.listAllAccess()).forEach(a=>{ (accByMap[a.map_id] ||= []).push(a); }); }catch(_){} }
   body.innerHTML = (DEMO?'<div class="notice">Demo-modus: data lagres ikke. AGIS kobles til Supabase i konfigurasjonen for drift.</div>':'') +
     (maps.length ? (()=>{ const groups={}; maps.forEach(m=>{ (groups[m.customer||'Uten kunde'] ||= []).push(m); });
       return Object.keys(groups).sort((a,b)=> a==='Uten kunde' ? 1 : b==='Uten kunde' ? -1 : a.localeCompare(b,'nb')).map(c=>`<div class="custgroup"><h3 class="custname">${esc(c)}<span>${groups[c].length} kart</span></h3>${groups[c].map(m=>`<button class="mapcard" data-id="${m.id}"><b>${esc(m.title)}${m.is_public?'<span class="pill">offentlig</span>':''}${m.restricted?'<span class="pill lock">begrenset</span>':''}</b><small>${esc(m.description||'')}</small><small>Oppdatert ${fmtDate(m.updated_at)}</small>${S.user&&S.user.staff?whoLine(m, accByMap[m.id]||[]):''}</button>`).join('')}</div>`).join(''); })() : '<div class="hint">Ingen kart ennå.</div>');
+  if(!S.user.staff){ body.insertAdjacentHTML('beforeend', doPublicSection()); doBindList(body); }
   body.querySelectorAll('.mapcard').forEach(b=>b.onclick=()=>openMap(b.dataset.id));
   if(S.user&&S.user.staff) body.insertAdjacentHTML('beforeend','<div class="hint droptip">Tips: dra en mappe eller filer hit for å lage et nytt kart, f.eks. for en ny kunde.</div>');
   const nm=$('#newMap'); if(nm) nm.onclick=async()=>{ const r=await dialog({title:'Nytt kart',fields:[{k:'customer',label:'Kunde',type:'datalist',options:[...new Set((await store.listMaps().catch(()=>[])).map(x=>x.customer).filter(Boolean))],value:''},{k:'restricted',label:'Tilgang',type:'checkbox',value:false,hint:'Begrenset – bare personer jeg legger til ser kartet (ikke andre ansatte)'},{k:'title',label:'Tittel',value:''},{k:'description',label:'Beskrivelse',value:'',type:'textarea'}],ok:'Opprett'}); if(!r||!r.title) return; if(!r.customer) delete r.customer; const [lng,lat]=toLonLat(view.getCenter(),VIEW_CRS); const m=await store.createMap({customer:r.customer,restricted:!!r.restricted,title:r.title,description:r.description,center_lng:lng,center_lat:lat,zoom:view.getZoom(),crs:VIEW_CRS}); openMap(m.id); };
@@ -1516,11 +1553,181 @@ function initDropZone(){
   document.addEventListener('drop', e=>{ if(!hasFiles(e)) return; e.preventDefault(); depth=0; ov.hidden=true; if($('#dialogHost').children.length) return; const dt=e.dataTransfer; collectDropped(dt).then(list=> S.map ? importFiles(list) : newMapFromFiles(list)).catch(err); });
 }
 
+// ---- Dataområder: hvor Aspecto har data -----------------------------------
+// Vises på startsiden for alle, også uten innlogging. Ansatte legger inn og endrer under «Dataområder».
+// Tabell kart_dataomrader: anonyme og kunder ser bare publiserte rader (RLS), bare @aspecto.no kan skrive.
+// Sjøflaten (sirkel minus land) regnes ut av en trigger i databasen. Kystlinjen dekker bare Norge.
+const DO_TYPER = ['Multistråle','Bilder','Video','Sonarmosaikk','Strømmålinger','Hydrografi','CTD','Sedimentprøver'];
+const DO_STATUS = {tilgjengelig:'Tilgjengelig', pagar:'Innsamling pågår', planlagt:'Planlagt'};
+const DO_FARGE = {tilgjengelig:'#1f8a8a', pagar:'#d99a1f', planlagt:'#7b4fa3'};
+const DO = { fc:null, source:null, layer:null, admin:false };
+const fmtNum = v => Number(v||0).toLocaleString('nb-NO', {maximumFractionDigits:1});
+
+function doStyle(f, res){
+  const st=f.get('status'), c=DO_FARGE[st]||DO_FARGE.tilgjengelig, skjult=f.get('publisert')===false;
+  const out=[new Style({ fill:new Fill({color:hexToRgba(c, skjult?.08:.22)}), stroke:new Stroke({color:c, width:2, lineDash: st==='planlagt'?[8,6] : st==='pagar'?[2,5] : undefined}) })];
+  // Langt ute er sirklene for små til å se: vis en markør i midten
+  if(res>100) out.push(new Style({ geometry: ff=>new ol.geom.Point(fromLonLat([ff.get('lng'), ff.get('lat')], VIEW_CRS)),
+    image:new CircleStyle({radius:7, fill:new Fill({color: st==='planlagt'?'#fff':c}), stroke:new Stroke({color: st==='planlagt'?c:'#fff', width:2.5})}) }));
+  if(res<40) out.push(new Style({ text:new Text({text:f.get('navn')+(skjult?' (ikke publisert)':''), font:'600 12px IBM Plex Sans, sans-serif', overflow:true, fill:new Fill({color:'#16313b'}), stroke:new Stroke({color:'#fff', width:3})}) }));
+  return out;
+}
+async function doShow(force){
+  if(!DO.layer){ DO.source=new VectorSource(); DO.layer=new VectorLayer({source:DO.source, style:doStyle, zIndex:80, visible:false}); map.addLayer(DO.layer); }
+  if(!DO.fc || force){ try{ DO.fc=await store.doGeojson(); }catch(e){ console.warn('Dataområder:', e); DO.fc={type:'FeatureCollection', features:[]}; } }
+  if(S.map) return;   // et kart ble åpnet mens vi hentet
+  DO.source.clear(); DO.source.addFeatures(readFC(DO.fc));   // leses i kartets gjeldende CRS
+  DO.layer.setVisible(true);
+}
+function doHide(){ if(DO.layer) DO.layer.setVisible(false); }
+async function doRefresh(){ DO.fc=null; await doShow(true); if(DO.admin) doAdminRender(); else renderMapsList(); }
+function doFeature(id){ return (DO.fc?.features||[]).find(f=>(f.id??f.properties.id)===id); }
+function doZoomTo(id){
+  const of=DO.source && DO.source.getFeatureById(id); if(!of) return;
+  if(window.innerWidth<=760) $('#panel').classList.remove('open');
+  view.fit(of.getGeometry().getExtent(), {padding:[140,140,140,140], duration:400, maxZoom:12});
+  setTimeout(()=>doPopup(id), 450);
+}
+function doPopup(id, coord){
+  const f=doFeature(id); if(!f) return; const p=f.properties; const staff=!!(S.user&&S.user.staff);
+  const el=popupAt(coord || fromLonLat([p.lng,p.lat], VIEW_CRS), `<h4>${esc(p.navn)}</h4>
+    <div style="margin-bottom:6px"><span class="dostatus ${esc(p.status)}">${esc(DO_STATUS[p.status]||p.status)}</span>${p.publisert===false?'<span class="pill">ikke publisert</span>':''}</div>
+    ${p.beskrivelse?`<div style="white-space:pre-wrap;margin-bottom:6px">${esc(p.beskrivelse)}</div>`:''}
+    <table>${p.datatyper?.length?`<tr><td>Data</td><td>${esc(p.datatyper.join(', '))}</td></tr>`:''}${p.aar?`<tr><td>${p.status==='tilgjengelig'?'Innsamlet':'År'}</td><td>${esc(p.aar)}</td></tr>`:''}<tr><td>Sjøareal</td><td>ca. ${fmtNum(p.areal_km2)} km²</td></tr></table>
+    <div class="row" style="margin-top:8px"><button class="btn primary small" id="doAsk">${p.status==='planlagt'?'Meld interesse':'Be om data'}</button>${staff?'<button class="btn small" id="doEdit">Rediger</button>':''}</div>`);
+  el.querySelector('#doAsk').onclick=()=>doRequestDialog(p);
+  const ed=el.querySelector('#doEdit'); if(ed) ed.onclick=()=>doEditDialog(p);
+}
+
+// Offentlig del av startsiden: liste over publiserte områder
+function doPublicSection(){
+  const fs=(DO.fc?.features||[]).filter(f=>f.properties.publisert!==false);
+  if(!fs.length) return '';
+  const cnt=s=>fs.filter(f=>f.properties.status===s).length;
+  return `<div class="section dosec"><h3>Her har Aspecto data</h3>
+    <div class="hint">Områdene i kartet viser hvor Aspecto har marine data som kan lisensieres. Klikk et område for detaljer, eller be om data.</div>
+    <div class="legend">${Object.keys(DO_STATUS).filter(k=>cnt(k)).map(k=>`<span><i style="background:${DO_FARGE[k]}"></i>${DO_STATUS[k]} (${cnt(k)})</span>`).join('')}</div>
+    <div class="dolist">${fs.map(f=>{ const p=f.properties; return `<button class="doitem" data-do="${esc(p.id)}"><span><b>${esc(p.navn)}</b><small>${esc(DO_STATUS[p.status]||'')}${p.aar?' · '+esc(p.aar):''}${p.datatyper?.length?' · '+esc(p.datatyper.join(', ')):''}</small></span></button>`; }).join('')}</div>
+    <button class="btn small" id="doGeneral" style="margin-top:8px">Spør om data i et annet område</button></div>`;
+}
+function doBindList(root){
+  root.querySelectorAll('button[data-do]').forEach(b=>b.onclick=()=>doZoomTo(b.dataset.do));
+  const g=root.querySelector('#doGeneral'); if(g) g.onclick=()=>doRequestDialog(null);
+}
+async function doRequestDialog(p){
+  closePopup();
+  const r=await dialog({ title: p?`Be om data: ${p.navn}`:'Spør Aspecto om data',
+    text: p ? (p.status==='planlagt' ? 'Innsamlingen er planlagt. Meld interesse, så tar vi kontakt om forhåndsbestilling.' : 'Fortell kort hva du trenger, så tar vi kontakt om lisens og pris.') : 'Fortell hvilket område og hvilke data du er interessert i.',
+    fields:[{k:'navn',label:'Navn',value:S.user?.name||''},{k:'epost',label:'E-post',type:'email',value:S.user?.email||''},{k:'firma',label:'Firma (valgfritt)',value:''},{k:'melding',label:'Melding',type:'textarea',value:''}], ok:'Send' });
+  if(!r) return;
+  try{ await store.doRequest({p_omrade:p?.id||null, p_navn:r.navn, p_epost:r.epost, p_firma:r.firma, p_melding:r.melding, p_type: p?(p.status==='planlagt'?'forhandstegning':'data'):'generell'}); toast('Takk! Vi tar kontakt.'); }
+  catch(e){ err(e); }
+}
+
+// Admin (bare ansatte): liste, redigering, innliming og forespørsler
+async function doAdminRender(){
+  if(!(S.user&&S.user.staff)){ DO.admin=false; return renderMapsList(); }
+  $('#tabs').hidden=true; $('#panelTitle').textContent='Dataområder';
+  $('#panelActions').innerHTML='<button class="btn small" id="doBack">← Kart</button> <button class="btn small" id="doPaste">Lim inn liste</button> <button class="btn primary small" id="doNew">+ Nytt</button>';
+  $('#doBack').onclick=()=>{ DO.admin=false; setMode(null); renderMapsList(); };
+  $('#doNew').onclick=()=>{ if(window.innerWidth<=760) $('#panel').classList.remove('open'); setMode('doPick'); };
+  $('#doPaste').onclick=doPasteDialog;
+  const body=$('#panelBody'); const fs=DO.fc?.features||[];
+  let reqs=[]; try{ reqs=await store.doRequests(); }catch(e){ console.warn(e); }
+  const apne=reqs.filter(r=>!r.behandlet).length;
+  const TYPE={data:'Be om data', forhandstegning:'Interesse for planlagt', generell:'Generell'};
+  body.innerHTML=`<div class="hint">Områdene vises på startsiden for alle, også uten innlogging. Upubliserte ser bare ansatte. Sjøflaten regnes ut automatisk (sirkel minus land).</div>
+    <div class="section"><h3>Områder (${fs.length})</h3>${fs.length?`<div class="dolist">${fs.map(f=>{ const p=f.properties; return `<div class="doitem${p.publisert===false?' off':''}" data-id="${esc(p.id)}"><span><b>${esc(p.navn)}</b><small>${esc(DO_STATUS[p.status]||'')}${p.aar?' · '+esc(p.aar):''} · ${fmtNum(p.areal_km2)} km² sjø · radius ${fmtNum(p.radius_km)} km${p.publisert===false?' · ikke publisert':''}</small></span><span class="acts"><button class="iconbtn" data-act="zoom" title="Vis i kartet">${ICON.target}</button><button class="iconbtn" data-act="edit" title="Rediger">${ICON.pen}</button></span></div>`; }).join('')}</div>`:'<div class="hint">Ingen områder ennå. Klikk «+ Nytt» og så i kartet, eller «Lim inn liste».</div>'}</div>
+    <div class="section"><h3>Forespørsler (${apne} ubehandlet)</h3>${reqs.length?reqs.map(r=>`<div class="doreq${r.behandlet?' done':''}"><div class="row" style="justify-content:space-between;align-items:flex-start"><b>${esc(r.navn)}${r.firma?' · '+esc(r.firma):''}</b><label class="chk"><input type="checkbox" data-req="${esc(r.id)}" ${r.behandlet?'checked':''}> Behandlet</label></div><div><a href="mailto:${encodeURIComponent(r.epost).replace(/%40/g,'@')}">${esc(r.epost)}</a></div><small>${fmtDate(r.created_at)} · ${esc(TYPE[r.type]||r.type)}${r.omrade_navn?' · '+esc(r.omrade_navn):''}</small>${r.melding?`<div style="white-space:pre-wrap;margin-top:4px">${esc(r.melding)}</div>`:''}</div>`).join(''):'<div class="hint">Ingen forespørsler ennå.</div>'}</div>`;
+  body.querySelectorAll('.doitem').forEach(row=>{ const id=row.dataset.id;
+    row.querySelector('[data-act=zoom]').onclick=()=>doZoomTo(id);
+    row.querySelector('[data-act=edit]').onclick=()=>doEditDialog(doFeature(id).properties); });
+  body.querySelectorAll('[data-req]').forEach(c=>c.onchange=async()=>{ try{ await store.doSetHandled(Number(c.dataset.req), c.checked); doAdminRender(); }catch(e){ err(e); } });
+}
+function doStatusFra(s){ s=norm(s); if(/^(pag|påg|innsamlingp)/.test(s)) return 'pagar'; if(/^(plan|forh)/.test(s)) return 'planlagt'; return 'tilgjengelig'; }
+// Gjør om ett område (fra skjema eller innlimt linje) til parametre for kart_dataomrade_lagre. Kaster feil med forklaring.
+function doParseRow(o){
+  const navn=String(o.navn||'').trim(); if(!navn) throw new Error('mangler navn');
+  const lat=parseCoordValue(o.lat), lng=parseCoordValue(o.lng);
+  if(!Number.isFinite(lat)||!Number.isFinite(lng)||lat<-90||lat>90||lng<-180||lng>180) throw new Error('ugyldig posisjon (bruk breddegrad og lengdegrad)');
+  const radius = String(o.radius??'').trim()==='' ? 5 : parseCoordValue(o.radius);
+  if(!Number.isFinite(radius)||radius<1||radius>100) throw new Error('radius må være 1–100 km');
+  const aarTxt=String(o.aar??'').trim(); const aar = aarTxt ? parseInt(aarTxt,10) : null;
+  if(aarTxt && !(aar>=1990 && aar<=2100)) throw new Error('ugyldig år');
+  const typer=String(o.typer||'').split(/[,/|]/).map(s=>s.trim()).filter(Boolean).map(t=>DO_TYPER.find(x=>x.toLowerCase()===t.toLowerCase())||t);
+  return {p_id:o.id||null, p_navn:navn.slice(0,120), p_beskrivelse:String(o.beskrivelse||'').trim().slice(0,1000), p_datatyper:typer,
+    p_lng:+lng.toFixed(6), p_lat:+lat.toFixed(6), p_radius_km:radius, p_publisert:o.publisert!==false, p_status:doStatusFra(o.status), p_aar:aar};
+}
+async function doEditDialog(p){
+  closePopup(); p=p||{}; const ny=!p.id;
+  const r=await dialog({ title: ny?'Nytt dataområde':'Rediger dataområde', fields:[
+      {k:'navn',label:'Navn',value:p.navn||''},
+      {k:'lat',label:'Breddegrad (N) – desimalgrader eller 66°06,600′',value:p.lat!=null?String(p.lat):''},
+      {k:'lng',label:'Lengdegrad (Ø)',value:p.lng!=null?String(p.lng):''},
+      {k:'radius',label:'Radius (km)',value:String(p.radius_km??5)},
+      {k:'typer',label:'Datatyper, skilt med komma',type:'datalist',options:DO_TYPER,value:(p.datatyper||[]).join(', ')},
+      {k:'status',label:'Status',type:'select',options:Object.entries(DO_STATUS),value:p.status||'tilgjengelig'},
+      {k:'aar',label:'År (innsamlet, eller planlagt)',value:p.aar?String(p.aar):''},
+      {k:'beskrivelse',label:'Beskrivelse (vises offentlig)',type:'textarea',value:p.beskrivelse||''},
+      {k:'publisert',label:'Synlighet',type:'checkbox',value:p.publisert!==false,hint:'Publisert – synlig for alle på startsiden'}],
+    ok:'Lagre', extra: ny?'':'<button type="button" class="btn small danger" id="dlgDelete">Slett</button>' });
+  if(!r) return;
+  if(r==='__delete'){
+    const ok=await dialog({title:`Slette «${p.navn}»?`, fields:[], ok:'Slett', text:'Området fjernes fra kartet. Forespørsler som gjelder det, beholdes.'}); if(!ok) return;
+    try{ await store.doDelete(p.id); await doRefresh(); toast('Slettet'); }catch(e){ err(e); } return;
+  }
+  let par; try{ par=doParseRow({...r, id:p.id}); }catch(e){ toast('Ikke lagret: '+e.message); return; }
+  try{
+    const id=await store.doSave(par); await doRefresh();
+    if(!doFeature(id)){
+      if(ny){ await store.doDelete(id).catch(()=>{}); toast('Posisjonen ligger på land – området ble ikke lagret. Sjekk koordinatene.'); }
+      else toast('Lagret, men området ligger nå helt på land og vises ikke. Sjekk koordinatene.');
+    } else { toast('Lagret'); doZoomTo(id); }
+  }catch(e){ err(e); }
+}
+// Innliming: én linje per område, gjerne rett fra Excel (tabulator) eller med semikolon
+function doParseList(text, publisert){
+  const rows=parseCSV(text.trim()); if(!rows.length) throw new Error('Fant ingen linjer');
+  const h=rows[0].map(norm); const idx=(...res)=>h.findIndex(x=>res.some(r=>r.test(x)));
+  const cols=detectColumns(rows[0]);
+  let c={navn:idx(/^(navn|name|område|omrade|lokalitet|sted)/), lat:cols.lat, lng:cols.lon, radius:idx(/^radius/), typer:idx(/^(datatype|typer|data$)/), status:idx(/^status/), aar:idx(/^(år|aar|year|innsamlet)/), beskrivelse:idx(/^(beskriv|merknad|kommentar|notat)/)};
+  const header = c.navn>=0 && c.lat>=0 && c.lng>=0;
+  if(!header) c={navn:0, lat:1, lng:2, radius:3, typer:4, status:5, aar:6, beskrivelse:7};
+  return rows.slice(header?1:0).map((row,i)=>{ const line=i+(header?2:1); const g=k=>c[k]>=0 ? String(row[c[k]]??'').trim() : '';
+    try{ return {line, p:doParseRow({navn:g('navn'), lat:g('lat'), lng:g('lng'), radius:g('radius'), typer:g('typer'), status:g('status'), aar:g('aar'), beskrivelse:g('beskrivelse'), publisert})}; }
+    catch(e){ return {line, err:e.message, navn:g('navn')}; } });
+}
+async function doPasteDialog(){
+  const r=await dialog({ title:'Lim inn liste med dataområder',
+    text:'Én linje per område, gjerne kopiert rett fra Excel. Kolonner i denne rekkefølgen: navn; breddegrad; lengdegrad; radius km; datatyper; status; år; beskrivelse. Bare navn og posisjon er påkrevd (radius blir 5 km). Har lista en overskriftsrad, kan kolonnene stå i hvilken som helst rekkefølge.',
+    fields:[{k:'liste',label:'Liste',type:'textarea',rows:10,value:'',placeholder:'Vestfjorden sør; 67.60; 13.90; 8; Multistråle, Sonarmosaikk; tilgjengelig; 2025\nHelgeland ytre; 66°12,000\'N; 12°12,000\'E; 5; Strømmålinger; planlagt; 2027'},
+            {k:'publisert',label:'Synlighet',type:'checkbox',value:true,hint:'Publiser med en gang (synlig for alle)'}], ok:'Les inn' });
+  if(!r || !r.liste.trim()) return;
+  let rows; try{ rows=doParseList(r.liste, r.publisert); }catch(e){ return err(e); }
+  const ok=rows.filter(x=>x.p), bad=rows.filter(x=>x.err);
+  if(!ok.length){ await dialog({title:'Fant ingen gyldige linjer', text:bad.slice(0,6).map(b=>`Linje ${b.line}: ${b.err}`).join(' · '), fields:[], ok:'OK'}); return; }
+  const go=await dialog({ title:`Legge inn ${ok.length} ${ok.length===1?'område':'områder'}?`,
+    text:(bad.length?`${bad.length} ${bad.length===1?'linje':'linjer'} hoppes over (${bad.slice(0,4).map(b=>`linje ${b.line}: ${b.err}`).join('; ')}${bad.length>4?' …':''}). `:'') + ok.slice(0,10).map(x=>x.p.p_navn).join(', ') + (ok.length>10?' …':''),
+    fields:[], ok:'Legg inn' });
+  if(!go) return;
+  const ids=[], feil=[];
+  for(const x of ok){ showBusy(`Lagrer ${ids.length+feil.length+1} av ${ok.length} …`); try{ ids.push([x.p.p_navn, await store.doSave(x.p)]); }catch(e){ feil.push(`${x.p.p_navn}: ${e.message}`); } }
+  hideBusy(); DO.fc=null; await doShow(true);
+  const paLand=ids.filter(([,id])=>!doFeature(id));
+  for(const [,id] of paLand) await store.doDelete(id).catch(()=>{});
+  if(paLand.length) DO.fc=null;
+  await doRefresh();
+  const lagret=ids.length-paLand.length;
+  if(!feil.length && !paLand.length){ toast(`${lagret} ${lagret===1?'område':'områder'} lagt inn`); return; }
+  await dialog({ title:`${lagret} av ${ok.length} lagt inn`, fields:[], ok:'OK',
+    text:[paLand.length?`Ligger på land og ble ikke lagret: ${paLand.map(([n])=>n).join(', ')}.`:'', feil.length?`Feil: ${feil.slice(0,5).join('; ')}${feil.length>5?' …':''}.`:''].filter(Boolean).join(' ') });
+}
+
 // ---- Dialog / toast / hjelpere -------------------------------------------
 function dialog({title, fields, ok, text, extra}){
   return new Promise(res=>{
     const host=$('#dialogHost');
-    host.innerHTML=`<div class="dialog" role="dialog" aria-modal="true"><form class="box"><h3>${esc(title)}</h3>${text?`<p class="hint">${esc(text)}</p>`:''}${fields.map(f=>`<div class="field"><label for="f_${f.k}">${esc(f.label)}</label>${f.type==='textarea'?`<textarea id="f_${f.k}" name="${f.k}" rows="3">${esc(f.value)}</textarea>`:f.type==='select'?`<select id="f_${f.k}" name="${f.k}">${f.options.map(o=>`<option value="${esc(o[0])}" ${o[0]==f.value?'selected':''}>${esc(o[1])}</option>`).join('')}</select>`:f.type==='checkbox'?`<label class="chk"><input id="f_${f.k}" name="${f.k}" type="checkbox" ${f.value?'checked':''}> ${esc(f.hint||'')}</label>`:`<input id="f_${f.k}" name="${f.k}" type="${f.type==='datalist'?'text':(f.type||'text')}" value="${esc(f.value)}" ${f.type==='datalist'?`list="dl_${f.k}" autocomplete="off"`:''}>${f.type==='datalist'?`<datalist id="dl_${f.k}">${(f.options||[]).map(o=>`<option value="${esc(o)}">`).join('')}</datalist>`:''}`}</div>`).join('')}<div class="row" style="justify-content:space-between;margin-top:6px"><div>${extra||''}</div><div class="row"><button type="button" class="btn" id="dlgCancel">Avbryt</button><button type="submit" class="btn primary">${esc(ok)}</button></div></div></form></div>`;
+    host.innerHTML=`<div class="dialog" role="dialog" aria-modal="true"><form class="box"><h3>${esc(title)}</h3>${text?`<p class="hint">${esc(text)}</p>`:''}${fields.map(f=>`<div class="field"><label for="f_${f.k}">${esc(f.label)}</label>${f.type==='textarea'?`<textarea id="f_${f.k}" name="${f.k}" rows="${f.rows||3}"${f.placeholder?` placeholder="${esc(f.placeholder)}"`:''}>${esc(f.value)}</textarea>`:f.type==='select'?`<select id="f_${f.k}" name="${f.k}">${f.options.map(o=>`<option value="${esc(o[0])}" ${o[0]==f.value?'selected':''}>${esc(o[1])}</option>`).join('')}</select>`:f.type==='checkbox'?`<label class="chk"><input id="f_${f.k}" name="${f.k}" type="checkbox" ${f.value?'checked':''}> ${esc(f.hint||'')}</label>`:`<input id="f_${f.k}" name="${f.k}" type="${f.type==='datalist'?'text':(f.type||'text')}" value="${esc(f.value)}" ${f.type==='datalist'?`list="dl_${f.k}" autocomplete="off"`:''}>${f.type==='datalist'?`<datalist id="dl_${f.k}">${(f.options||[]).map(o=>`<option value="${esc(o)}">`).join('')}</datalist>`:''}`}</div>`).join('')}<div class="row" style="justify-content:space-between;margin-top:6px"><div>${extra||''}</div><div class="row"><button type="button" class="btn" id="dlgCancel">Avbryt</button><button type="submit" class="btn primary">${esc(ok)}</button></div></div></form></div>`;
     const form=host.querySelector('form'); const first=form.querySelector('input,textarea,select'); if(first) first.focus();
     const close=v=>{ host.innerHTML=''; res(v); };
     host.querySelector('#dlgCancel').onclick=()=>close(null);
@@ -1539,7 +1746,7 @@ function randomColor(){ const c=['#1f8a8a','#224754','#c84b3a','#d99a1f','#3b7fc
 async function openMap(id){
   let m; try{ m=await store.getMap(id);}catch(e){ err(e); }
   if(!m){ toast('Fant ikke kartet, eller du mangler tilgang'); history.replaceState(null,'','?'); return renderMapsList(); }
-  S.layers.forEach(removeLayerFromMap); closePopup(); setMode(null);
+  S.layers.forEach(removeLayerFromMap); closePopup(); setMode(null); doHide(); DO.admin=false;
   S.map=m; S.layers=[]; S.comments=[]; S.activeLayerId=null; S.tab='layers';
   if(m.restricted) store.logAccess(m.id,'open').catch(()=>{});
   $('#lockBadge').hidden = !m.restricted;
@@ -1574,11 +1781,12 @@ async function setMapCrs(crs){
 }
 
 document.querySelectorAll('#drawTools button').forEach(b=>b.onclick=()=>setMode(b.dataset.mode));
-$('#brandLink').onclick=e=>{ e.preventDefault(); $('#lockBadge').hidden=true; $('#imgAdj').hidden=true; S.layers.forEach(removeLayerFromMap); S.layers=[]; S.comments=[]; renderComments(); closePopup(); setMode(null); S.map=null; history.replaceState(null,'','?'); $('#drawTools').hidden=true; renderMapsList(); if(window.innerWidth<=760) $('#panel').classList.add('open'); };
+$('#brandLink').onclick=e=>{ e.preventDefault(); $('#lockBadge').hidden=true; $('#imgAdj').hidden=true; S.layers.forEach(removeLayerFromMap); S.layers=[]; S.comments=[]; renderComments(); closePopup(); setMode(null); S.map=null; DO.admin=false; history.replaceState(null,'','?'); $('#drawTools').hidden=true; renderMapsList(); if(window.innerWidth<=760) $('#panel').classList.add('open'); };
 
 async function boot(){
   if(EMBED) $('#app').classList.add('embed');
   S.user = await store.getUser().catch(()=>null);
+  DO.fc = null;   // hent dataområdene på nytt: ansatte ser også upubliserte
   renderUser();
   const id=qs.get('map');
   if(id) await openMap(id); else { $('#drawTools').hidden=true; await renderMapsList(); if(window.innerWidth<=760 && !EMBED) $('#panel').classList.add('open'); }
