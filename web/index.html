@@ -439,6 +439,9 @@ function demoCircle(lng, lat, r){ const ring=[]; for(let i=0;i<=48;i++){ const a
 class SupabaseStore {
   constructor(){ this.sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey); this.user=null; }
   async getUser(){ const {data:{session}} = await this.sb.auth.getSession(); if(!session){ this.user=null; return null; }
+    // AGIS krever Microsoft-innlogging (MFA i Entra). Databasen gir uansett ingen tilgang til andre økter; her logges de ut med beskjed.
+    let amr=[]; try{ amr=JSON.parse(atob(session.access_token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).amr||[]; }catch(_){}
+    if(!amr.some(a=>a.method==='oauth')){ await this.sb.auth.signOut().catch(()=>{}); this.user=null; toast('AGIS krever innlogging med Microsoft. Logg inn på nytt.'); return null; }
     const u=session.user; const email=(u.email||'').toLowerCase(); this.user={email, name:u.user_metadata?.full_name||u.user_metadata?.name||email, staff: email.endsWith('@'+(CFG.staffDomain||'aspecto.no'))}; return this.user; }
   async signIn(){ const redirectTo = location.origin + location.pathname + (qs.get('map')?('?map='+qs.get('map')):''); const {error}=await this.sb.auth.signInWithOAuth({provider:'azure', options:{scopes:'email openid profile', redirectTo}}); if(error) throw error; }
   async signOut(){ await this.sb.auth.signOut(); this.user=null; }
